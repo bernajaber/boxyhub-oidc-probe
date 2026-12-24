@@ -1,0 +1,28 @@
+name: oidc-probe
+on:
+  workflow_dispatch:
+    inputs:
+      runId: { required: true, type: string }
+run-name: probe
+permissions:
+  id-token: write
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Read claims, never the token
+        shell: bash
+        run: |
+          cat > probe.mjs <<'EOF'
+          import { createPublicKey, verify } from "node:crypto";
+          const ISS = "https://token.actions.githubusercontent.com";
+          const get = async (aud) => (await (await fetch(process.env.ACTIONS_ID_TOKEN_REQUEST_URL + "&audience=" + aud, { headers: { authorization: "Bearer " + process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN } })).json()).value;
+          const keys = (await (await fetch(ISS + "/.well-known/jwks")).json()).keys;
+          const read = (t) => { const [h, b, s] = t.split("."); const head = JSON.parse(Buffer.from(h, "base64url")); const jwk = keys.find((k) => k.kid === head.kid);
+            return { alg: head.alg, signatureValid: verify("RSA-SHA256", Buffer.from(h + "." + b), createPublicKey({ key: jwk, format: "jwk" }), Buffer.from(s, "base64url")), claims: JSON.parse(Buffer.from(b, "base64url")) }; };
+          const a = read(await get("boxyhub-claim")), c = read(await get("boxyhub-result"));
+          const { jti: j1, ...claims } = a.claims;
+          console.log("PROBE " + JSON.stringify({ alg: a.alg, signatureValid: a.signatureValid && c.signatureValid, lifetimeSeconds: claims.exp - claims.iat, secondTokenHasNewJti: j1 !== c.claims.jti, sameRunInBoth: claims.run_id === c.claims.run_id && claims.run_attempt === c.claims.run_attempt, audiences: [claims.aud, c.claims.aud], claims }));
+          EOF
+          node probe.mjs
